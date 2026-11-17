@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.1.72191] - 2026-11-17
+
+### Improved
+
+- Show the actual cause of a failed Git operation in the error notification.
+  Repeated `hint:` advice and transfer progress no longer hide hook rejections
+  or remote rejections, and hook output printed to stdout is now included.
+- Name the hook that blocked a push or commit, including remote
+  `pre-receive` rejections.
+- Add **Show Details** to Git error notifications to view the filtered output
+  without opening the Output channel.
+- Add **Copy Error** to error notifications and the details dialog to copy the
+  complete Git output (stderr and stdout) to the clipboard.
+
 ## [0.1.72190] - 2026-11-03
 
 ### Performance
