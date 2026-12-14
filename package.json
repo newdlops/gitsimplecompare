@@ -2,7 +2,7 @@
   "name": "gitsimplecompare",
   "displayName": "Git Simple Compare & Graph",
   "description": "%ext.description%",
-  "version": "0.1.72191",
+  "version": "0.1.72192",
   "publisher": "newdlops",
   "license": "MIT",
   "repository": {
@@ -1751,6 +1751,13 @@
           "maximum": 3600,
           "scope": "resource",
           "description": "%config.gitReadTimeoutSeconds.desc%"
+        },
+        "gitSimpleCompare.sequentialPushThresholdMiB": {
+          "type": "integer",
+          "default": 50,
+          "minimum": 0,
+          "scope": "resource",
+          "description": "%config.sequentialPushThresholdMiB.desc%"
         },
         "gitSimpleCompare.workingTreeStatusCache": {
           "type": "boolean",

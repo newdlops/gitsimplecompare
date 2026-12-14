@@ -10,7 +10,7 @@ Marketplace ID: `newdlops.gitsimplecompare`
 
 - VS Code Marketplace: [Git Simple Compare & Graph](https://marketplace.visualstudio.com/items?itemName=newdlops.gitsimplecompare)
 - 명령줄: `code --install-extension newdlops.gitsimplecompare`
-- 수동 VSIX: `.vsix` 파일을 다운로드하거나 빌드한 뒤 `code --install-extension gitsimplecompare-0.1.72048.vsix`
+- VSIX 파일을 다운로드하거나 직접 빌드한 뒤 `code --install-extension gitsimplecompare-0.1.72192.vsix`를 실행합니다.
 
 기존 `newdlops.git-simple-compare`를 사용했다면 해당 확장을 비활성화하거나
 제거한 뒤 새 확장을 한 번 설치해 주세요. 확장 ID 사이에는 자동 업데이트가
@@ -76,7 +76,13 @@ stash의 **…** 메뉴에는 **Stash 내용 보기**와 **Stash의 스테이징
 
 ### 큰 푸시
 
-일반 브랜치 push는 첫 번째 부모 경로에 미전송 커밋이 여러 개 있고 신규 Git 객체 합계가 **압축 전 50 MiB 이상**이면 오래된 커밋부터 하나씩 전송합니다. 작은 push는 한 번에 전송합니다. Changes, Git Graph, 브랜치 게시, PR 게시, 일반 Stack Submit이 같은 동작을 사용합니다. 진행 알림은 현재 커밋 번호를 표시하고 **Git Simple Compare** 출력에는 성공한 단계가 기록됩니다. 실패하거나 취소하면 다음 전송을 멈추고 이미 원격에 도착한 커밋은 유지합니다. 다시 시도하면 실제 원격 tip을 읽어 이어서 전송합니다. 매 단계에서 로컬 source와 목적지를 확인하고 명시적인 lease로 다른 사용자의 원격 업데이트를 보호합니다. 병합 커밋은 곁가지 이력과 함께 전송하며 force push는 기존의 단일 전송을 유지합니다. 하나의 큰 커밋·파일을 분할하지 않으며 크기 추정에 Git LFS 데이터는 포함되지 않습니다.
+변경 파일과 Git 그래프에서 평소처럼 **푸시**를 실행하세요. 미전송 커밋이 여러 개이고 새 Git 객체 합계가 **압축 전 50 MiB 이상**이면 오래된 커밋부터 하나씩 보냅니다. 더 작은 묶음도 서버가 전송 크기 제한으로 거절하면 원격 브랜치가 그대로인지 확인하고 분할합니다. 브랜치 게시, PR 게시, 일반 Stack Submit에도 같은 동작이 적용됩니다.
+
+VS Code 설정에서 `gitSimpleCompare.sequentialPushThresholdMiB`를 낮추면 서버 제한에 걸리기 전에 분할할 수 있습니다. **0**으로 설정하면 분할 가능한 모든 다중 커밋 푸시에 적용됩니다. 단계마다 원격 브랜치가 갱신되므로 자동 빌드나 배포가 여러 번 실행될 수 있습니다.
+
+- 각 단계에서 실제 푸시 대상 브랜치의 커밋이 일치할 때만 진행률을 올립니다. 응답이 끊겨도 이미 반영됐으면 다음 커밋으로 넘어갑니다. 일시적인 통신 오류로 원격에 반영되지 않은 경우에만 같은 커밋을 최대 두 번 더 시도합니다.
+- 원격을 확인할 수 없거나 다른 변경이 감지되면 멈춥니다. 취소하거나 중단해도 이미 반영된 커밋은 유지됩니다. **Git Simple Compare** 출력에서 확인한 단계를 볼 수 있습니다. 다시 푸시하면 원격을 새로 읽어 남은 커밋부터 전송합니다.
+- 한 서버의 브랜치를 기존 이력 위로 전진시킬 수 있을 때만 분할합니다. 첫 번째 부모를 따라가며 병합된 이력은 병합 커밋과 함께 보냅니다. 강제 푸시와 여러 푸시 주소가 있는 원격은 기존 방식을 유지합니다. 커밋이나 파일 하나를 쪼개지는 않으며 크기 추정에 Git LFS 데이터는 포함되지 않습니다.
 
 ### 변경 파일 뷰
 
@@ -152,6 +158,7 @@ UI 기본 언어는 **영어**입니다. VS Code 표시 언어를 한국어(`ko`
 | `gitSimpleCompare.gitProcessCleanup.enabled` | `false` | 미사용 소유 조회와 이전 실행에서 남은 검증된 유휴 감시자 자동 정리. 사용자 전역·워크스페이스·폴더별 설정 지원 |
 | `gitSimpleCompare.gitProcessCleanup.idleMinutes` | `5` | 정리 전 연속 유휴 관찰 시간. 1~1440분 |
 | `gitSimpleCompare.gitReadTimeoutSeconds` | `30` | 조회 명령 제한 시간. 0은 제한 없음. 쓰기·hook은 보호 |
+| `gitSimpleCompare.sequentialPushThresholdMiB` | `50` | 새 Git 객체의 압축 전 크기 기준(MiB). 0이면 분할 가능한 모든 다중 커밋 푸시를 하나씩 전송 |
 | `gitSimpleCompare.workingTreeStatusCache` | `true` | 확장 소유 private index 캐시로 전체 변경 상태 조회 공유 |
 | `gitSimpleCompare.cancelUnusedGitReads` | `true` | 마지막 소비자가 사라지면 공유 상태·blame 조회 취소 |
 | `gitSimpleCompare.diffBase` | `twoDot` | 브랜치 비교 기준 (`twoDot`=직접 비교, `threeDot`=공통 조상 기준) |

@@ -8,7 +8,7 @@ Marketplace ID: `newdlops.gitsimplecompare`
 
 - VS Code Marketplace: [Git Simple Compare & Graph](https://marketplace.visualstudio.com/items?itemName=newdlops.gitsimplecompare)
 - Command line: `code --install-extension newdlops.gitsimplecompare`
-- Manual VSIX: download or build a `.vsix`, then run `code --install-extension gitsimplecompare-0.1.72048.vsix`
+- To install a downloaded or locally built VSIX, run `code --install-extension gitsimplecompare-0.1.72192.vsix`.
 
 Previously installed `newdlops.git-simple-compare`? Disable or uninstall that
 extension, then install this listing once. VS Code does not transfer automatic
@@ -83,7 +83,13 @@ Command Palette. Viewing leaves the working tree and stash unchanged.
 
 ### Large pushes
 
-Normal branch pushes automatically send commits oldest first when there are multiple outgoing commits on the first-parent chain and their new Git objects total at least **50 MiB before compression**. Smaller pushes use one request. Changes, Git Graph, branch publication, PR publication and normal stack submission share this behavior. Push notifications show the current commit number; **Git Simple Compare** Output records each confirmed step. A failure or cancellation stops subsequent steps, keeps commits already received by the remote, and a retry reads the actual remote tip to continue. Each step checks the local source and destination and protects concurrent remote updates with an explicit lease. Merge commits carry their side history together; force pushes keep their existing single-update behavior. A single oversized commit or file is not split, and the estimate does not include Git LFS payloads.
+Use **Push** in Changes or Git Graph as usual. When multiple outgoing commits add at least **50 MiB before compression**, the extension sends them one at a time, oldest first. If the server rejects a smaller batch for exceeding its transfer size limit, the extension checks that the branch is unchanged and switches to individual pushes. Branch publication, PR publication and normal stack submission use the same behavior.
+
+Lower `gitSimpleCompare.sequentialPushThresholdMiB` in VS Code settings to split earlier. Set it to **0** to split every eligible multi-commit push. Each step updates the remote branch and can trigger a separate build or deployment.
+
+- Progress advances once the actual push destination confirms each commit. If a response is lost, the extension skips an already accepted commit. It retries a transient transfer failure up to twice only after confirming that the branch is still at the previous commit.
+- If the remote cannot be verified or another change is detected, the push stops. Stopping or cancelling leaves accepted commits on the server. Check **Git Simple Compare** Output for the last confirmed step. Pushing again reads the current remote branch and continues from there.
+- Splitting requires a single push destination and a fast-forward path. The extension follows the first-parent chain, sending merged history with its merge commit. Force pushes and remotes with multiple push URLs retain their usual behavior. Individual commits and files stay intact. The size estimate excludes Git LFS payloads.
 
 ### Interactive rebase
 
@@ -204,6 +210,7 @@ The UI defaults to **English**. When VS Code's display language is set to Korean
 | `gitSimpleCompare.gitProcessCleanup.enabled` | `false` | Clean unused owned reads and verified inactive Git monitors, including detached monitors from earlier sessions; supports user, workspace and folder overrides |
 | `gitSimpleCompare.gitProcessCleanup.idleMinutes` | `5` | Observed idle interval before cleanup, from 1 to 1440 minutes |
 | `gitSimpleCompare.gitReadTimeoutSeconds` | `30` | Read-only command deadline; 0 disables it. Writes and hooks are protected |
+| `gitSimpleCompare.sequentialPushThresholdMiB` | `50` | Size of new Git objects in MiB before compression that triggers individual pushes. Use 0 to split every eligible multi-commit push |
 | `gitSimpleCompare.workingTreeStatusCache` | `true` | Share complete status using an extension-owned private index cache |
 | `gitSimpleCompare.cancelUnusedGitReads` | `true` | Cancel shared status and blame reads after their last consumer leaves |
 | `gitSimpleCompare.diffBase` | `twoDot` | Branch diff base (`twoDot` = direct, `threeDot` = common ancestor) |

@@ -248,6 +248,7 @@
   "config.gitProcessCleanup.enabled.desc": "Clean unused owned Git reads and verified inactive monitors, including detached monitors from earlier sessions. Active work, other windows and unverified processes are preserved. Checks run once per minute.",
   "config.gitProcessCleanup.idleMinutes.desc": "Minutes of observed inactivity before an eligible Git monitor can be cleaned. CPU usage or process age alone does not count as idle.",
   "config.gitReadTimeoutSeconds.desc": "Time limit for read-only Git commands. Cancelled or timed-out reads are terminated with their verified children. Writes and hooks are protected. Use 0 to disable the deadline.",
+  "config.sequentialPushThresholdMiB.desc": "Push outgoing commits one at a time when their new Git objects reach this size in MiB before compression. Set to 0 to split every eligible multi-commit push. Each step updates the remote branch and may trigger CI.",
   "config.workingTreeStatusCache.desc": "Share working-tree status between Changes, Graph and supported extensions using a private index cache. All untracked files are preserved; the real index is not modified.",
   "config.cancelUnusedGitReads.desc": "Cancel shared status and blame processes when their last consumer leaves. Disposal and explicit read deadlines remain active.",
   "cmd.resumePrOperation": "Resume PR Operation",

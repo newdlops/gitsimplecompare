@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import { isGitLifecycleError } from "../git/gitError";
 import { gitErrorText } from "../git/pushErrors";
 import { SequentialPushError, type PushExecutionOptions, type PushProgress } from "../git/sequentialPush";
+import { PushTransferError } from "../git/pushTransfer";
 import { logInfo } from "./outputLog";
 
 /**
@@ -51,10 +52,20 @@ export function reportPushProgress(repoRoot: string, progress: vscode.Progress<{
   logInfo(`push transfer ${event.phase}`, { repoRoot, ...event });
   if (event.phase === "planning") progress.report({ message: vscode.l10n.t("Preparing push...") });
   if (event.phase === "ready" && event.strategy === "sequential") {
-    progress.report({ message: vscode.l10n.t("Pushing {0} commits one by one...", event.total) });
+    progress.report({ message: event.reason === "remoteSizeLimit"
+      ? vscode.l10n.t("The server rejected the combined push. Sending {0} commits one by one...", event.total)
+      : vscode.l10n.t("Pushing {0} commits one by one...", event.total) });
   }
   if (event.phase === "pushing" && event.strategy === "sequential") {
     progress.report({ message: vscode.l10n.t("Pushing commit {0}/{1} ({2})...", event.completed + 1, event.total, event.commit?.slice(0, 7) ?? "") });
+  }
+  if (event.phase === "verifying") {
+    progress.report({ message: vscode.l10n.t("Checking the remote branch for {0}...", event.commit?.slice(0, 7) ?? "") });
+  }
+  if (event.phase === "retrying") {
+    progress.report({ message: event.reason === "retryRead"
+      ? vscode.l10n.t("Retrying the remote check ({0}/{1})...", event.retry!, event.retryLimit!)
+      : vscode.l10n.t("Retrying push of {0} ({1}/{2})...", event.commit?.slice(0, 7) ?? "", event.retry!, event.retryLimit!) });
   }
   if (event.phase === "pushed" && percentage) progress.report({ increment: 100 / event.total });
 }
@@ -69,6 +80,17 @@ export function isPushCancelled(error: unknown): error is SequentialPushError {
  * @param error 전송 원본 오류 @returns 일반 Git 진단 또는 성공한 커밋 수를 포함한 오류 문구
  */
 export function pushFailureText(error: unknown): string {
+  const cause = error instanceof SequentialPushError ? error.cause : error;
+  if (cause instanceof PushTransferError) {
+    const commit = cause.commit.slice(0, 7);
+    const detail = cause.reason === "tooLarge"
+      ? vscode.l10n.t("Commit {0} and its merged history exceed the server's size limit. Reduce the size before retrying.", commit)
+      : cause.reason === "remoteChanged"
+        ? vscode.l10n.t("The remote branch changed while pushing {0}. Refresh and review its history before retrying.", commit)
+        : vscode.l10n.t("Could not confirm {0} on the remote branch. Check the remote before retrying.", commit);
+    return error instanceof SequentialPushError
+      ? vscode.l10n.t("{0}/{1} commits confirmed. {2}", error.result.completed, error.result.total, detail) : detail;
+  }
   return error instanceof SequentialPushError ? vscode.l10n.t(
     "Push stopped after {0}/{1} commits. Commits already pushed remain on the remote. Retry to continue.\n{2}",
     error.result.completed, error.result.total, gitErrorText(error.cause)

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.1.72192] - 2026-12-14
+
+### Improved
+
+- Verify each step of a large push against the actual remote branch. Recover
+  lost acknowledgements and retry transient failures up to twice when the
+  remote has not advanced.
+- Split smaller batches if the server rejects their combined size. Adjust
+  `gitSimpleCompare.sequentialPushThresholdMiB` to split earlier, or set it
+  to zero to send eligible commits individually.
+
 ## [0.1.72191] - 2026-11-17
 
 ### Improved

@@ -14,6 +14,7 @@ import { setGitHubReadPolicyResolver } from "../git/githubReadRuntime";
 import { gitHubReadNetworkPolicy } from "./githubTransportSettings";
 import { setGitHubApiErrorLocalizer } from "../git/githubApiError";
 import { setGitHubProactiveAuthResolver } from "../git/githubGitProactiveAuth";
+import { setSequentialPushThresholdResolver } from "../git/sequentialPush";
 import { beginFileHistoryReadLifetime } from "../git/fileHistoryReadCache";
 import { clearGitHubRepositoryNameCache } from "../git/githubRepositoryName";
 import { logError, logInfo } from "./outputLog";
@@ -53,6 +54,7 @@ export function registerGitProcessManagement(activeRoot: () => string | undefine
   const resetGitHubPolicy = setGitHubReadPolicyResolver(gitHubReadNetworkPolicy);
   const resetGitHubErrors = setGitHubApiErrorLocalizer(message => vscode.l10n.t(message));
   const resetGitHubGitAuth = setGitHubProactiveAuthResolver(repo => configuration(repo).get<boolean>("githubGitProactiveAuth", false));
+  const resetPushThreshold = setSequentialPushThresholdResolver(repo => configuration(repo).get<number>("sequentialPushThresholdMiB"));
   let stopGitHubReads = beginGitHubReadLifetime();
   const stopHistoryReads = beginFileHistoryReadLifetime(repo => configuration(repo).get<boolean>("cancelUnusedGitReads", true), logInfo,
     storageDirectory ? path.join(storageDirectory, "git-file-history-v1") : undefined);
@@ -210,6 +212,7 @@ export function registerGitProcessManagement(activeRoot: () => string | undefine
     void shutdown.catch(() => undefined);
     for (const subscription of subscriptions) subscription.dispose();
     resetTimeout(); resetLogger(); resetStatusPolicy(); resetBlame(); resetGitHubPolicy(); resetGitHubErrors(); resetGitHubGitAuth();
+    resetPushThreshold();
   };
   activeShutdown = async () => { dispose(); await shutdown; };
   return { dispose };

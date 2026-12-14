@@ -6,10 +6,29 @@ import { readGitConfigSnapshot } from "./gitConfigSnapshot";
 import { MAX_PUBLISHED_TIPS, readPublishedPushTips, readPushBranchAdvertisement } from "./pushPublishedHistory";
 import { captureGitHubProactiveAuth } from "./githubGitProactiveAuth";
 import { estimateOutgoingObjectBytes } from "./pushObjectEstimate";
+import { reconcilePushTracking, transferPushStep, type PushStepProgress } from "./pushTransfer";
 import { logInfo } from "../ui/outputLog";
 
 /** 압축 전 신규 Git 객체 합계가 이 값 이상인 다중 커밋 push를 분할한다. */
 export const SEQUENTIAL_PUSH_THRESHOLD_BYTES = 50 * 1024 * 1024;
+let thresholdMiB: ((root: string) => number | undefined) | undefined;
+
+/**
+ * 저장소별 분할 기준을 UI 바깥의 공통 push 경로에 등록한다. 등록하지 않으면 기본값을 쓴다.
+ * @param resolve 저장소 루트에 해당하는 MiB 설정을 돌려주는 함수
+ * @returns 확장이 종료될 때 자신의 설정 연결만 해제하는 함수
+ */
+export function setSequentialPushThresholdResolver(resolve: (root: string) => number | undefined): () => void {
+  thresholdMiB = resolve;
+  return () => { if (thresholdMiB === resolve) thresholdMiB = undefined; };
+}
+
+/** @param root 실행할 저장소 @returns 잘못된 수동 설정은 기본값, 0은 항상 분할을 뜻하는 바이트 기준 */
+function configuredThreshold(root: string): number {
+  const value = thresholdMiB?.(root);
+  return value !== undefined && value >= 0 && Number.isSafeInteger(value) && Number.isSafeInteger(value * 1024 * 1024)
+    ? value * 1024 * 1024 : SEQUENTIAL_PUSH_THRESHOLD_BYTES;
+}
 
 /** 이름 대신 OID로 고정한 source와 정확한 원격 destination이다. */
 export interface BranchPushTarget {
@@ -21,13 +40,15 @@ export interface BranchPushTarget {
 
 /** UI/로그가 같은 진행 상태를 표시하도록 전달하는 비밀 정보 없는 이벤트다. */
 export interface PushProgress {
-  phase: "planning" | "ready" | "pushing" | "pushed" | "stopped";
+  phase: "planning" | "ready" | "pushed" | "stopped" | PushStepProgress["phase"];
   strategy: "single" | "sequential";
   completed: number;
   total: number;
   commit?: string;
   estimatedBytes?: number;
   reason?: string;
+  retry?: number;
+  retryLimit?: number;
 }
 
 /** 공통 push 실행 옵션. threshold=0은 크기에 관계없이 안전한 다중 커밋을 분할한다. */
@@ -88,6 +109,10 @@ interface TransferPlan {
   reason: string;
   /** 검증한 공통 이력을 실제 push도 새로 협상해 promisor blob을 불필요하게 받지 않게 한다. */
   negotiate?: boolean;
+  /** 단일 push 서버의 실제 주소. 원격 확인에만 쓰며 진행 이벤트와 결과에는 포함하지 않는다. */
+  pushUrl?: string;
+  /** 작은 일괄 전송이 서버 크기 제한에 걸린 경우에만 원래 승인 범위에서 순서를 계산한다. */
+  split?: () => Promise<string[]>;
 }
 
 /** 최근 후보의 원본 부모를 함께 읽어 추가 Git 조회 없이 선형 이력과 전체 두 커밋 경계를 판정한다. */
@@ -97,7 +122,7 @@ const defaultRunner: PushGitRunner = { run: runGit, input: runGitWithInput, inpu
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
 /**
- * 큰 push를 오래된 커밋부터 하나씩 await하며 전송한다. 실패/취소 뒤에는 다음 push를 시작하지 않는다.
+ * 큰 push를 오래된 커밋부터 하나씩 전송한다. 원격 확인에 실패하거나 취소하면 다음 단계로 넘어가지 않는다.
  * - 실제 push URL의 원격 OID를 다시 읽어 재시도 시 이미 전송한 커밋을 제외한다.
  * - 각 순차 push는 직전 성공 OID에 대한 명시적 lease로 다른 사용자의 업데이트를 보호한다.
  * @param repoRoot 저장소 루트 @param target 승인한 source OID와 목적 ref
@@ -148,34 +173,52 @@ async function executeBranchPush(repoRoot: string, target: BranchPushTarget, opt
   options.onProgress?.({ phase: "planning", strategy: "single", completed: 0, total: 0 });
   if (initialValidated) assertNotCancelled(options.signal);
   else await validate();
-  const plan = await prepareTransfer(repoRoot, target, options, runner, runOptions);
+  let plan = await prepareTransfer(repoRoot, target, options, runner, runOptions);
   const result: PushExecutionResult = {
     strategy: plan.strategy, completed: 0, total: plan.commits.length, estimatedBytes: plan.estimatedBytes,
   };
   /** 동일한 계획과 확인된 진행량을 복사해 소비자가 내부 상태를 바꾸지 못하게 한다. */
-  const report = (phase: PushProgress["phase"], commit?: string) => options.onProgress?.({
-    phase, strategy: result.strategy, completed: result.completed, total: result.total,
-    estimatedBytes: result.estimatedBytes, commit, reason: plan.reason,
-  });
-  report("ready");
-  let expectedRemoteHead = plan.remoteHead;
+  const report = (event: PushStepProgress | { phase: "ready" | "pushed" | "stopped" }, commit?: string) => {
+    const progress: PushProgress = {
+      strategy: result.strategy, completed: result.completed, total: result.total,
+      estimatedBytes: result.estimatedBytes, commit, reason: plan.reason, ...event,
+    };
+    if (options.onProgress) options.onProgress(progress);
+    else if (result.strategy === "sequential") logInfo(`push transfer ${event.phase}`, { repoRoot, ...progress });
+  };
+  report({ phase: "ready" });
+  const pushOptions = plan.negotiate ? { ...runOptions, env: withGitConfigOverrides(runOptions.env!, { "push.negotiate": "true" }) } : runOptions;
   try {
-    for (const commit of plan.commits) {
-      await validate();
-      report("pushing", commit);
-      assertNotCancelled(options.signal);
-      const args = ["push"];
-      if (plan.strategy === "sequential") {
-        args.push(`--force-with-lease=${target.targetRef}:${expectedRemoteHead}`);
+    while (result.completed < plan.commits.length) {
+      const commit = plan.commits[result.completed];
+      const expectedHead = result.lastPushedCommit ?? plan.remoteHead;
+      const outcome = await transferPushStep({
+        repoRoot, runner, target, commit, pushOptions, runOptions, validate,
+        expectedHead, sequential: plan.strategy === "sequential", pushUrl: plan.pushUrl, split: plan.split,
+        report: event => report(event, commit),
+      });
+      if (outcome.type === "split") {
+        // 원래 일괄 전송의 미반영을 확인한 경우에만 계획을 교체한다. 완료 카운터는 여전히 0이다.
+        plan = { ...plan, strategy: "sequential", commits: outcome.commits, split: undefined, reason: "remoteSizeLimit" };
+        result.strategy = "sequential";
+        result.total = plan.commits.length;
+        report({ phase: "ready" });
+        continue;
       }
-      args.push("--", target.remote, `${commit}:${target.targetRef}`);
-      const pushOptions = plan.negotiate ? { ...runOptions, env: withGitConfigOverrides(runOptions.env!, { "push.negotiate": "true" }) } : runOptions;
-      await runner.run(args, repoRoot, pushOptions);
       result.completed++;
       result.lastPushedCommit = commit;
-      expectedRemoteHead = commit;
-      report("pushed", commit);
+      report({ phase: "pushed" }, commit);
+      if (outcome.recovered) {
+        // 서버가 이미 수신했어도 응답 유실 시 로컬 추적 ref 갱신이 누락될 수 있다.
+        // 확인된 진행량은 먼저 기록해 로컬 처리 오류가 나도 같은 커밋을 다시 보내지 않는다.
+        assertNotCancelled(options.signal);
+        const current = await readPushConfiguration(repoRoot, runner, runOptions);
+        if (current.fingerprint !== fingerprint) throw new Error("Push target or local commits changed after confirmation. Refresh and try again.");
+        const tracking = await reconcilePushTracking(repoRoot, runner, runOptions, current.config, target, expectedHead, commit);
+        logInfo("push confirmed after lost response", { repoRoot, commit, tracking });
+      }
     }
+    assertNotCancelled(options.signal);
     if (options.setUpstream) {
       await validate();
       const branch = target.targetRef.slice("refs/heads/".length);
@@ -185,7 +228,7 @@ async function executeBranchPush(repoRoot: string, target: BranchPushTarget, opt
     }
     return result;
   } catch (error) {
-    report("stopped");
+    report({ phase: "stopped" });
     if (plan.strategy === "sequential" || options.signal?.aborted) {
       throw new SequentialPushError(error, { ...result }, options.signal?.aborted);
     }
@@ -204,7 +247,7 @@ async function prepareTransfer(
     commits: [target.head], remoteHead: "", strategy: "single", reason, estimatedBytes,
   });
   if (!target.targetRef.startsWith("refs/heads/")) return single("nonBranchTarget");
-  const threshold = options.sequentialThresholdBytes ?? SEQUENTIAL_PUSH_THRESHOLD_BYTES;
+  const threshold = options.sequentialThresholdBytes ?? configuredThreshold(root);
   if (!Number.isFinite(threshold) || threshold < 0) throw new Error("Sequential push threshold must be a non-negative byte count.");
   const urls = (await runner.run(["remote", "get-url", "--push", "--all", target.remote], root, runOptions))
     .trim().split(/\r?\n/).filter(Boolean);
@@ -244,10 +287,25 @@ async function prepareTransfer(
     complete = remoteHead ? recent.oldestParents[0] === remoteHead : !recent.oldestParents.length || excludedHeads.includes(recent.oldestParents[0]);
   }
   const estimatedBytes = estimate.bytes, negotiate = !!estimate.negotiatedBase;
-  if (estimatedBytes < threshold) return { ...single("belowThreshold", estimatedBytes), negotiate };
-  // 실제 분할할 큰 push만 전체 전송 순서를 만든다. 작은 push는 확장 호스트에 긴 commit 배열을 남기지 않는다.
+  // 원격 기준점과 검증된 제외 이력을 고정해 일괄 push 거절 후에도 다른 이력으로 다시 계획하지 않는다.
+  const split = () => readSafeSequence(root, target, excludedHeads, remoteHead, recent, complete, runner, runOptions);
+  if (estimatedBytes < threshold) return { ...single("belowThreshold", estimatedBytes), remoteHead, negotiate, pushUrl: urls[0], split };
+  const commits = await split();
+  if (commits.length < 2) return single("singleCommit");
+  return { commits, remoteHead, strategy: "sequential", estimatedBytes, reason: "largePush", negotiate, pushUrl: urls[0] };
+}
+
+/**
+ * 실제 분할이 필요할 때만 전체 목록을 읽어 작은 push의 메모리 비용을 줄인다.
+ * @param root 저장소 루트 @param target 승인한 source @param excludedHeads 서버가 소유한 이력
+ * @param remoteHead 원래 목적 브랜치의 OID 또는 빈 문자열 @param recent 최신 후보 @param complete 후보만으로 충분한지 여부
+ * @param runner 공통 실행기 @param runOptions 원본 이력·취소 설정
+ * @returns 원격을 되돌리지 않고 차례로 전송 가능한 커밋 목록. 안전한 분할점이 없으면 빈 배열
+ */
+async function readSafeSequence(root: string, target: BranchPushTarget, excludedHeads: string[], remoteHead: string,
+  recent: RecentPushCommits, complete: boolean, runner: PushGitRunner, runOptions: RunGitOptions): Promise<string[]> {
   let commits = complete ? recent.commits : await readFirstParentCommits(root, target, excludedHeads, runner, runOptions);
-  if (commits.length < 2 || commits.at(-1) !== target.head) return single("singleCommit");
+  if (commits.length < 2 || commits.at(-1) !== target.head) return [];
   // 원격 tip이 merge의 두 번째 부모에 있을 때도 첫 전송이 반드시 그 tip의 후손이어야 한다.
   if (remoteHead && commits[0] !== recent.commits[0] && !(await isAncestor(root, remoteHead, commits[0], runner, runOptions))) {
     // 일반 first-parent 조상은 첫 커밋만 확인한다. 곁가지 remote tip일 때만 이진 탐색한다.
@@ -259,8 +317,7 @@ async function prepareTransfer(
     }
     commits = commits.slice(low);
   }
-  if (commits.length < 2 || commits.at(-1) !== target.head) return single("singleCommit");
-  return { commits, remoteHead, strategy: "sequential", estimatedBytes, reason: "largePush", negotiate };
+  return commits.length < 2 ? [] : commits;
 }
 
 /**

@@ -104,7 +104,7 @@ test("a rejected middle step stops immediately and retry starts at the actual re
   assert.equal(await git(f.root, "rev-parse", "--abbrev-ref", "@{u}"), "origin/main");
 });
 
-test("a transport failure after a server update does not replay the acknowledged remote ancestry", async t => {
+test("loss of the second acknowledgement continues automatically without replaying the accepted commit", async t => {
   const f = await fixture(t, "push-uncertain-ack");
   const commits = await outgoing(f.root);
   let pushes = 0;
@@ -113,13 +113,15 @@ test("a transport failure after a server update does not replay the acknowledged
     if (args[0] === "push" && ++pushes === 2) throw new Error("Connection closed before acknowledgement");
     return output;
   } };
-  await assert.rejects(pushBranchCommits(f.root, await target(f.root), { sequentialThresholdBytes: 0 }, runner), error => {
-    assert.ok(error instanceof SequentialPushError);
-    assert.equal(error.result.completed, 1);
-    return true;
-  });
-  assert.equal(await git(f.remote, "rev-parse", "main"), commits[1]);
-  await pushBranchCommits(f.root, await target(f.root), { sequentialThresholdBytes: 0 });
+  const events: PushProgress[] = [];
+  const result = await pushBranchCommits(f.root, await target(f.root), {
+    sequentialThresholdBytes: 0, onProgress: event => events.push(event),
+  }, runner);
+  assert.equal(result.completed, commits.length);
+  assert.equal(pushes, commits.length);
+  assert.equal(events.find(event => event.reason === "acknowledgementLost")?.commit, commits[1]);
+  assert.deepEqual(events.filter(event => event.phase === "pushed").map(event => event.commit), commits);
+  assert.equal(await git(f.remote, "rev-parse", "main"), commits.at(-1));
   assert.deepEqual(await f.updates(), commits);
 });
 
